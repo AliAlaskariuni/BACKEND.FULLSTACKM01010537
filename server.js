@@ -72,14 +72,6 @@ app.put("/lessons/:_id", async function (request, response) {
     } catch (err) { serverError(response, err); }
 });
 
-// puts every lesson back to 5 spaces, i use this from postman before a demo
-app.post("/lessons/reset", async function (request, response) {
-    try {
-        await db.collection("lessons").updateMany({}, { $set: { availability: 5 } });
-        response.json({ message: "Lesson availability reset" });
-    } catch (err) { serverError(response, err); }
-});
-
 
 // checkout sends e.g. { name: "Ali", phone: "07123456789", lessonIds: [1, 1, 3], spaces: { 1: 2, 3: 1 } }
 app.post("/orders", async function (request, response) {
