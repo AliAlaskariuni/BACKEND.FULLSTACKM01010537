@@ -1,324 +1,176 @@
-// reads config.env so the mongo link isnt written in the code
+// the mongo link is kept in config.env so it isnt on github
 require("dotenv").config({ path: "./config.env" });
-// normal mongodb driver
-const { MongoClient, ObjectId } = require("mongodb");
+const express = require("express");
+const cors = require("cors");
 const path = require("path");
-const uri = process.env.MONGODB_URI;
-const client = new MongoClient(uri);
-let db; // gets filled in once we connect
+const { MongoClient, ObjectId } = require("mongodb"); // require loads a package from node modules, mongoclient and object id pulls two things out of mongodb package
 
-// connects to my lesson_store database on atlas
-async function connectToMongoDB() {
-    try {
-        await client.connect();
-        db = client.db("lesson_store");
-        console.log("You successfully connected to MongoDB!");
-    } catch (err) {
-        console.error("MongoDB connection failed:", err);
-        throw err;
-    }
-}
+const app = express();
+const port = process.env.PORT || 3000; // render gives its own port, 3000 is for my laptop
+const client = new MongoClient(process.env.MONGODB_URI);
+let db;
 
-var express = require("express");
-// render gives its own port, 3000 is for running it on my laptop
-const port = process.env.PORT || 3000;
-var app = express();
-var cors = require("cors");
-
-
-// logger so i can see every request in the terminal, has to be above the routes
-app.use(function (request, response, next) {
+// logger, prints every request so i can see them in the render logs
+app.use(function (request, response, next) { // middleware is a function that runs on every request before it reaches a route
     console.log("Incoming " + request.method + " request for " + request.url);
-    next();
+    next();// here a message gets printed to the console for every request, then next() is called to continue to the next middleware or route
 });
 
-// lets github pages talk to the server since its a different site
-app.use(cors());
-// so request.body works when json gets sent
-app.use(express.json());
-// sends the lesson pictures from the images folder
-app.use("/images", express.static(path.join(__dirname, "images")));
-// only reaches here if the picture wasnt found
-app.use("/images", function (request, response) {
+app.use(cors()); // lets github pages talk to this server since github.io and onrender.com are different sites
+app.use(express.json()); // turns the json that gets sent into request.body, so in a post request.body.name would be "Ali"
+
+// sends the lesson images, the second one only runs if the image wasnt found
+app.use("/images", express.static(path.join(__dirname, "images"))); // /images/art.webp sends the art.webp file from my images folder
+app.use("/images", function (request, response) { // e.g. /images/nope.png ends up here
     response.status(404).json({ error: "Image not found" });
 });
 
-// LESSON ROUTES
+// if something crashes inside a route this sends a 500 error back instead of the whole server dying
+function serverError(response, err) {
+    console.error(err);
+    response.status(500).json({ error: err.message });
+}
 
-// all the lessons, the front end calls this when the page loads
-app.get("/lessons", async function (request, response) {
-    try {
-        const results = await db.collection("lessons").find({}).toArray(); // {} = get everything
-        response.json(results);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
-});
-
-// search route, checks subject, location, price and spaces
-app.get("/search", async function (request, response) {
-    try {
-        // e.g. /search?q=lab gives "lab"
-        const searchTerm = String(request.query.q || "").trim();
-
-        // nothing typed so just send all the lessons
-        if (searchTerm === "") {
-            const results = await db.collection("lessons").find({}).toArray();
-            return response.json(results);
-        }
-
-        // typing . or * used to break the search so this escapes them
-        const escapedSearchTerm = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const results = await db.collection("lessons").find({
-            // a lesson comes back if any of these match
-            $or: [
-                { subject: new RegExp(escapedSearchTerm, "i") }, // "i" ignores capitals
-                { location: new RegExp(escapedSearchTerm, "i") },
-                {
-                    $expr: {
-                        $regexMatch: {
-                            // price is a number so it gets turned into text first
-                            input: { $toString: { $ifNull: ["$price", ""] } },
-                            regex: escapedSearchTerm, // so "10" would find a lesson costing 100
-                            options: "i"
-                        }
-                    }
-                },
-                {
-                    // same again but for spaces
-                    $expr: {
-                        $regexMatch: {
-                            input: { $toString: { $ifNull: ["$availability", ""] } },
-                            regex: escapedSearchTerm,
-                            options: "i"
-                        }
-                    }
-                }
-            ]
-        }).toArray();
-
-        response.json(results);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
-});
-
-// teachers and the lessons they teach
-app.get("/teachers", async function (request, response) {
-    try {
-        const results = await db.collection("teachers")
-            .find({})
-            .sort({ lastName: 1, firstName: 1 }) // surname then first name, 1 = a to z
-            .toArray();
-        response.json(results);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
-});
-
-// mongo stores _id as an ObjectId, so the text from the url needs converting
+// the id in the url is text but mongo stores _id as an ObjectId, gives null if its not valid
 function toObjectId(id) {
-    // "65a1f3c2e4b0a1b2c3d4e5f6" works, something like "abc" gives null
     return ObjectId.isValid(id) && String(new ObjectId(id)) === id ? new ObjectId(id) : null;
 }
 
-// one lesson by its mongo id
-app.get("/lessons/:_id", async function (request, response) {
-    try {
-        const _id = toObjectId(request.params._id);
-        if (!_id) return response.status(400).json({ error: "Invalid lesson id" });
 
-        const lesson = await db.collection("lessons").findOne({ _id: _id });
-        // the id was fine but no lesson has it
-        if (!lesson) return response.status(404).json({ error: "Lesson not found" });
-        response.json(lesson);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+// sends back every lesson, the website calls this as soon as it opens
+app.get("/lessons", async function (request, response) {
+    try {
+        response.json(await db.collection("lessons").find({}).toArray()); // find({}) with an empty filter means get everything
+    } catch (err) { serverError(response, err); }
 });
 
-// update a lesson, works for any field you send
+// gets one lesson by its mongo id e.g. /lessons/6ae9e14c4794190a0c63f7aa
+app.get("/lessons/:_id", async function (request, response) {
+    try {
+        const _id = toObjectId(request.params._id); // whatever is in the :_id part of the url ends up in request.params._id
+        if (!_id) return response.status(400).json({ error: "Invalid lesson id" }); // 400 means the request itself was wrong, like /lessons/abc
+
+        const lesson = await db.collection("lessons").findOne({ _id });
+        if (!lesson) return response.status(404).json({ error: "Lesson not found" });
+        response.json(lesson);
+    } catch (err) { serverError(response, err); }
+});
+
+// updates whatever fields are sent, e.g. { "availability": 3 } only changes the spaces
 app.put("/lessons/:_id", async function (request, response) {
     try {
         const _id = toObjectId(request.params._id);
         if (!_id) return response.status(400).json({ error: "Invalid lesson id" });
 
-        const updates = Object.assign({}, request.body); // copy so the original isnt touched
-        delete updates._id; // nobody should be able to change the _id
-        if (Object.keys(updates).length === 0) {
-            return response.status(400).json({ error: "Nothing to update" });
-        }
+        const updates = { ...request.body }; // the ... copies everything from the body into a new object
+        delete updates._id; // the _id itself shouldnt be changed
+        if (Object.keys(updates).length === 0) return response.status(400).json({ error: "Nothing to update" });
 
-        // e.g. sending { availability: 3 } only changes spaces, everything else stays
-        const result = await db.collection("lessons").updateOne({ _id: _id }, { $set: updates });
+        const result = await db.collection("lessons").updateOne({ _id }, { $set: updates }); // $set only changes the fields sent, so sending { "price": 30 } leaves everything else alone
         if (result.matchedCount === 0) return response.status(404).json({ error: "Lesson not found" });
         response.json(result);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+    } catch (err) { serverError(response, err); }
 });
 
-// puts every lesson back to 5 spaces, called whenever the site opens
+// puts every lesson back to 5 spaces, i use this from postman before a demo
 app.post("/lessons/reset", async function (request, response) {
     try {
         await db.collection("lessons").updateMany({}, { $set: { availability: 5 } });
         response.json({ message: "Lesson availability reset" });
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+    } catch (err) { serverError(response, err); }
 });
 
-// ORDER ROUTES
 
-// checkout sends the order here
+// checkout sends e.g. { name: "Ali", phone: "07123456789", lessonIds: [1, 1, 3], spaces: { 1: 2, 3: 1 } }
 app.post("/orders", async function (request, response) {
     try {
-        // e.g. { name: "Ali", phone: "07123456789", lessonIds: [1, 1, 3], spaces: { 1: 2, 3: 1 } }
         const { name, phone, lessonIds, spaces } = request.body;
 
-        // the website checks these too, but someone could skip it and use postman
-        if (
-            typeof name !== "string" ||
-            !/^[A-Za-z]+$/.test(name) || // "ali123" fails here
-            typeof phone !== "string" ||
-            !/^\d{11}$/.test(phone) || // so does a 9 digit number
-            !Array.isArray(lessonIds) ||
-            lessonIds.length === 0 ||
-            !spaces ||
-            typeof spaces !== "object" ||
-            Array.isArray(spaces)
-        ) {
-            return response.status(400).json({
-                error: "Use a letters-only name, an 11-digit phone number, lesson IDs and lesson quantities"
-            });
+        // checked here as well in case someone skips the website and uses postman
+        if (typeof name !== "string" || !/^[A-Za-z]+$/.test(name) || // letters only, so "Ali" is fine but "Ali1" isnt
+            typeof phone !== "string" || !/^\d{11}$/.test(phone) || // exactly 11 numbers like "07123456789"
+            !Array.isArray(lessonIds) || lessonIds.length === 0 ||
+            !spaces || typeof spaces !== "object" || Array.isArray(spaces)) {
+            return response.status(400).json({ error: "Use a letters-only name, an 11-digit phone number, lesson IDs and lesson quantities" });
         }
+
+        const counts = {};
+        lessonIds.forEach(id => counts[id] = (counts[id] || 0) + 1); // [1, 1, 3] becomes { 1: 2, 3: 1 }
+        const ids = Object.keys(counts);
+
+        // spaces has to say the same thing as lessonIds
+        const matches = ids.length === Object.keys(spaces).length &&
+            ids.every(id => Number.isInteger(Number(id)) && Number(id) > 0 && spaces[id] === counts[id]); // e.g. lessonIds [1, 1] with spaces { 1: 5 } gets refused
+        if (!matches) return response.status(400).json({ error: "Lesson quantities do not match the cart" });
 
         const lessons = db.collection("lessons");
-
-        // count each id so i can compare it with spaces, [1, 1, 3] becomes { 1: 2, 3: 1 }
-        const counts = {};
-        lessonIds.forEach(function (id) {
-            counts[id] = (counts[id] || 0) + 1;
-        });
-
-        // if the cart had lessons 1 and 3 but spaces only has lesson 1, reject it
-        const spaceIds = Object.keys(spaces);
-        if (spaceIds.length === 0 || spaceIds.length !== Object.keys(counts).length) {
-            return response.status(400).json({ error: "Lesson quantities do not match the cart" });
-        }
-
-        // each quantity has to be a whole number that matches the count
-        for (const id of spaceIds) {
-            const quantity = spaces[id];
-            if (
-                !Number.isInteger(Number(id)) ||
-                Number(id) <= 0 ||
-                !Number.isInteger(quantity) ||
-                quantity <= 0 ||
-                counts[id] !== quantity // e.g. { 1: 5 } when lesson 1 is only in the cart twice
-            ) {
-                return response.status(400).json({ error: "Lesson quantities are invalid" });
-            }
-        }
-
-        // everything checks out so now the spaces get taken off
-        const done = []; // remembers what's been taken off in case it needs undoing
-        for (const id of Object.keys(counts)) {
-            const qty = counts[id];
+        const done = []; // remembers which lessons ive already taken spaces off, in case i need to give them back
+        for (const id of ids) {
+            // $gte means it only finds the lesson if it has enough spaces, then $inc takes them off
             const result = await lessons.updateOne(
-                { id: Number(id), availability: { $gte: qty } }, // only matches if there's enough spaces
-                { $inc: { availability: -qty } } // e.g. 5 spaces, book 2, goes down to 3
+                { id: Number(id), availability: { $gte: counts[id] } },
+                { $inc: { availability: -counts[id] } } // e.g. 5 spaces with 2 booked goes down to 3
             );
 
-            // nothing changed so this lesson didnt have enough spaces
             if (result.modifiedCount === 0) {
-                // give back spaces to the lessons already done so nothing is half booked
-                for (const d of done) {
-                    await lessons.updateOne({ id: Number(d.id) }, { $inc: { availability: d.qty } });
+                // not enough spaces, so give back the ones already taken and stop
+                for (const doneId of done) {
+                    await lessons.updateOne({ id: Number(doneId) }, { $inc: { availability: counts[doneId] } }); // e.g. maths was taken down to 3 but english is full, so maths goes back to 5
                 }
-                return response.status(409).json({ error: "Lesson " + id + " does not have enough spaces left" });
+                return response.status(409).json({ error: "Lesson " + id + " does not have enough spaces left" }); // 409 means conflict
             }
-            done.push({ id: id, qty: qty });
+            done.push(id);
         }
 
-        // after that you just save the actual order
-        const order = {
-            name: name,
-            phone: phone,
-            lessonIds: lessonIds,
-            spaces: spaces,
-            createdAt: new Date().toISOString() // e.g. "2026-11-24T14:30:00.000Z"
-        };
-        const saved = await db.collection("orders").insertOne(order);
-        // shows in the render logs so i can see orders coming through
+        const order = { name, phone, lessonIds, spaces, createdAt: new Date().toISOString() };
+        const saved = await db.collection("orders").insertOne(order); // this is the line that actually saves it in the orders collection
         console.log("Order saved:", saved.insertedId, order);
-
-        response.status(201).json(order); // 201 = created
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+        response.status(201).json(order); // 201 means something new was created
+    } catch (err) { serverError(response, err); }
 });
 
-// all the orders, mainly for checking in postman
+// every order thats been placed, i mainly use this in postman to check orders saved
 app.get("/orders", async function (request, response) {
     try {
-        const results = await db.collection("orders").find({}).toArray();
-        response.json(results);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+        response.json(await db.collection("orders").find({}).toArray());
+    } catch (err) { serverError(response, err); }
 });
 
-// look up one order by its id
+// one order by its id, works the same way as getting one lesson
 app.get("/orders/:_id", async function (request, response) {
     try {
         const _id = toObjectId(request.params._id);
         if (!_id) return response.status(400).json({ error: "Invalid order id" });
 
-        const order = await db.collection("orders").findOne({ _id: _id });
+        const order = await db.collection("orders").findOne({ _id });
         if (!order) return response.status(404).json({ error: "Order not found" });
         response.json(order);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+    } catch (err) { serverError(response, err); }
 });
 
-// delete an order, handy for clearing out test orders
+// handy for clearing out test orders
 app.delete("/orders/:_id", async function (request, response) {
     try {
         const _id = toObjectId(request.params._id);
         if (!_id) return response.status(400).json({ error: "Invalid order id" });
 
-        const result = await db.collection("orders").deleteOne({ _id: _id });
-        // nothing deleted means that id didnt exist
+        const result = await db.collection("orders").deleteOne({ _id });
         if (result.deletedCount === 0) return response.status(404).json({ error: "Order not found" });
         response.json(result);
-    } catch (err) {
-        console.error(err);
-        response.status(500).json({ error: err.message });
-    }
+    } catch (err) { serverError(response, err); }
 });
 
 
-// connects to mongo first, no point taking requests without the database
+// connects to mongo first, theres no point taking requests without the database
 async function startServer() {
     try {
-        await connectToMongoDB();
-        app.listen(port, function () {
-            console.log("App started on port " + port);
-            console.log("working fine");
-        });
+        await client.connect();
+        db = client.db("lesson_store"); // picks my database, the routes all use db from here on
+        console.log("You successfully connected to MongoDB!");
+        app.listen(port, () => console.log("App started on port " + port));
     } catch (err) {
-        process.exitCode = 1; // mongo didnt connect so exit with an error
+        console.error("MongoDB connection failed:", err);
+        process.exitCode = 1;
     }
 }
 
